@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#08202a">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>body{margin:0}[hidden]{display:none!important}*{box-sizing:border-box}</style>
+<title>Dweep Juddho</title>
+<meta name="claude:search" content="A 2D top-down battle royale game. Move around an island, pick up guns and medkits, fight bots and survive a shrinking safe zone. Works with touch or keyboard and mouse.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* layout: full-screen canvas, HUD and menu as overlays */
+:root{color-scheme:dark;--sea:#12495c;--ink:#08202a;--paper:#f2f7ee;--gold:#ffc43d;--red:#ff5d52;--green:#5fe08a}
+html,body{height:100%;overflow:hidden;background:var(--sea);color:var(--paper)}
+body{font-family:'Hind Siliguri',system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+#game{position:relative;width:100%;height:100%}
+canvas{display:block;width:100%;height:100%}
+.hud{position:absolute;top:8px;left:max(16px,env(safe-area-inset-left,0px));display:flex;flex-direction:column;gap:6px;pointer-events:none;font-weight:700;text-shadow:0 1px 3px #000;font-size:15px}
+.bar{width:150px;height:12px;background:#0008;border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--green)}
+#heal{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);padding:12px 18px;border:2px solid var(--paper);border-radius:28px;background:#08202acc;color:var(--paper);font:700 15px inherit;font-family:inherit}
+.screen{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#08202ae6;overflow:auto}
+.panel{max-width:360px;text-align:center;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));margin:auto}
+h1{font-family:'Baloo Da 2',system-ui,sans-serif;font-size:40px;line-height:1.1;color:var(--gold);margin:0 0 8px}
+p{font-size:16px;line-height:1.6;margin:8px 0}
+#play{margin-top:14px;padding:12px 40px;font:700 20px 'Hind Siliguri',system-ui,sans-serif;border:0;border-radius:30px;background:var(--gold);color:var(--ink);cursor:pointer}
+button:focus-visible{outline:3px solid var(--green)}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@700&family=Hind+Siliguri:wght@500;700&display=swap">
+</head>
+<body>
+<div id="game">
+<canvas id="c" aria-label="Game map"></canvas>
+<div class="hud"><div class="bar"><i id="hp"></i></div><div id="info"></div></div>
+<button id="heal">✚ Medkit (0)</button>
+<div class="screen" id="menu"><div class="panel">
+<h1 id="title">দ্বীপ যুদ্ধ</h1>
+<p id="msg">১৫টা bot-এর সাথে লড়ো। শেষ পর্যন্ত বেঁচে থাকলেই জিতবে!</p>
+<p id="how"><b>Phone:</b> বাম দিকে আঙুল টেনে হাঁটো, ডান দিকে চেপে গুলি করো (টানলে সেদিকে aim হবে)।<br><b>Computer:</b> WASD-তে হাঁটো, mouse click-এ গুলি, H-তে medkit।</p>
+<p>হলুদ বাক্সে বন্দুক, সাদা বাক্সে medkit। সাদা গোলের বাইরে থাকলে health কমবে।</p>
+<button id="play">খেলা শুরু</button>
+</div></div>
+</div>
+<script>
+const $=id=>document.getElementById(id), cv=$('c'), g=cv.getContext('2d');
+const SIZE=2000, MID=SIZE/2;
+const GUNS={pistol:{n:'Pistol',cd:.45,dmg:14,sp:650,range:380,pel:1,spread:.04},
+ smg:{n:'SMG',cd:.13,dmg:9,sp:720,range:360,pel:1,spread:.1},
+ shot:{n:'Shotgun',cd:.8,dmg:11,sp:620,range:230,pel:5,spread:.3},
+ rifle:{n:'Rifle',cd:.3,dmg:21,sp:900,range:520,pel:1,spread:.03}};
+let W=0,H=0,S=1,me,units,bullets,trees,loot,zone,state='menu',last=0,keys={},mouse={x:0,y:0,down:false},move=null,aim=null;
+const R=(a,b)=>a+Math.random()*(b-a), D=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function resize(){const d=Math.min(devicePixelRatio||1,2);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);S=Math.max(.6,Math.min(1.2,Math.min(W,H)/550));}
+addEventListener('resize',resize);
+function spot(){for(;;){const a=R(0,7),r=Math.sqrt(Math.random())*880,p={x:MID+Math.cos(a)*r,y:MID+Math.sin(a)*r};if(!trees.some(t=>D(t,p)<t.r+25))return p;}}
+function unit(p,bot){return {x:p.x,y:p.y,hp:100,gun:'pistol',cd:R(.5,1.5),ang:0,bot,med:0,goal:null,dead:false};}
+function start(){
+ trees=[];for(let i=0;i<110;i++){const a=R(0,7),r=Math.sqrt(Math.random())*900;trees.push({x:MID+Math.cos(a)*r,y:MID+Math.sin(a)*r,r:R(18,36)});}
+ me=unit(spot(),false);me.cd=0;me.med=1;units=[me];
+ while(units.length<16){const p=spot();if(D(p,me)>450)units.push(unit(p,true));}
+ loot=[];for(let i=0;i<40;i++){const p=spot();p.type=i<22?['smg','shot','rifle'][i%3]:'med';loot.push(p);}
+ bullets=[];zone={x:MID,y:MID,r:1050,from:null,to:null,t:15,phase:'wait'};
+ move=aim=null;mouse.down=false;keys={};state='play';$('menu').hidden=true;
+}
+function walk(u,dx,dy,dt,sp){
+ u.x+=dx*sp*dt;u.y+=dy*sp*dt;
+ for(const t of trees){const d=D(u,t),m=t.r+14;if(d<m&&d>0){u.x=t.x+(u.x-t.x)/d*m;u.y=t.y+(u.y-t.y)/d*m;}}
+ const d=Math.hypot(u.x-MID,u.y-MID);if(d>960){u.x=MID+(u.x-MID)/d*960;u.y=MID+(u.y-MID)/d*960;}
+}
+function fire(u){
+ if(u.cd>0)return;const w=GUNS[u.gun];u.cd=w.cd*(u.bot?1.8:1);
+ for(let i=0;i<w.pel;i++){const a=u.ang+R(-w.spread,w.spread)*(u.bot?2:1);
+  bullets.push({x:u.x,y:u.y,vx:Math.cos(a)*w.sp,vy:Math.sin(a)*w.sp,left:w.range,dmg:w.dmg*(u.bot?.55:1),own:u});}
+}
+function nearest(u,list,max){let b=null,bd=max;for(const o of list){if(o===u||o.dead)continue;const d=D(u,o);if(d<bd){b=o;bd=d;}}return b;}
+function heal(){if(state==='play'&&me.med>0&&me.hp<100){me.med--;me.hp=Math.min(100,me.hp+50);}}
+function updateZone(dt){
+ const z=zone;z.t-=dt;
+ if(z.phase==='wait'&&z.t<=0&&z.r>80){const nr=z.r*.6,a=R(0,7),o=Math.random()*(z.r-nr)*.7;
+  z.from={x:z.x,y:z.y,r:z.r};z.to={x:z.x+Math.cos(a)*o,y:z.y+Math.sin(a)*o,r:nr<90?60:nr};z.phase='shrink';z.t=14;}
+ else if(z.phase==='shrink'){const k=1-Math.max(0,z.t)/14;for(const p of['x','y','r'])z[p]=z.from[p]+(z.to[p]-z.from[p])*k;if(z.t<=0){z.phase='wait';z.t=10;}}
+}
+function update(dt){
+ updateZone(dt);
+ let dx=(keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),dy=(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0);
+ if(move){dx=(move.x-move.sx)/45;dy=(move.y-move.sy)/45;}
+ const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l;}walk(me,dx,dy,dt,190);
+ let shoot=false;const auto=nearest(me,units,GUNS[me.gun].range);
+ if(aim){const ax=aim.x-aim.sx,ay=aim.y-aim.sy;if(Math.hypot(ax,ay)>18)me.ang=Math.atan2(ay,ax);else if(auto)me.ang=Math.atan2(auto.y-me.y,auto.x-me.x);shoot=true;}
+ else if(mouse.down){me.ang=Math.atan2(mouse.y-H/2,mouse.x-W/2);shoot=true;}
+ else if(keys.Space){if(auto)me.ang=Math.atan2(auto.y-me.y,auto.x-me.x);shoot=true;}
+ else if(dx||dy)me.ang=Math.atan2(dy,dx);
+ for(const u of units){if(u.dead)continue;u.cd-=dt;
+  const out=Math.hypot(u.x-zone.x,u.y-zone.y)-zone.r;if(out>0)u.hp-=(u.bot?5:6)*dt;
+  if(u.bot){const foe=nearest(u,units,300);
+   if(!u.goal||D(u,u.goal)<30||Math.random()<dt*.25){const a=R(0,7),r=Math.random()*zone.r*.8;u.goal={x:zone.x+Math.cos(a)*r,y:zone.y+Math.sin(a)*r};}
+   let tx=u.goal.x,ty=u.goal.y;if(out>-40){tx=zone.x;ty=zone.y;}
+   let a=Math.atan2(ty-u.y,tx-u.x);
+   if(foe){u.ang=Math.atan2(foe.y-u.y,foe.x-u.x);fire(u);if(out<=-40)a=D(u,foe)>170?u.ang:u.ang+1.6;}else u.ang=a;
+   walk(u,Math.cos(a),Math.sin(a),dt,105);
+  }
+  for(let i=loot.length-1;i>=0;i--){const it=loot[i];if(D(u,it)<28){if(it.type==='med'){if(u.bot)u.hp=Math.min(100,u.hp+30);else u.med++;}else u.gun=it.type;loot.splice(i,1);}}
+ }
+ if(shoot)fire(me);
+ for(let i=bullets.length-1;i>=0;i--){const b=bullets[i];let gone=false;
+  for(let s=0;s<3&&!gone;s++){b.x+=b.vx*dt/3;b.y+=b.vy*dt/3;b.left-=Math.hypot(b.vx,b.vy)*dt/3;
+   if(b.left<=0||trees.some(t=>D(t,b)<t.r*.7))gone=true;
+   else for(const u of units)if(u!==b.own&&!u.dead&&D(u,b)<16){u.hp-=b.dmg;gone=true;break;}}
+  if(gone)bullets.splice(i,1);
+ }
+ for(const u of units)if(!u.dead&&u.hp<=0){u.dead=true;loot.push({x:u.x,y:u.y,type:'med'});}
+ const alive=units.filter(u=>!u.dead).length;
+ if(me.dead)end(false,alive+1);else if(alive===1)end(true,1);
+}
+function end(win,rank){state='over';$('menu').hidden=false;$('how').hidden=true;
+ $('title').textContent=win?'Winner! 🏆':'তুমি হেরে গেছো';
+ $('msg').textContent=win?'দ্বীপে শুধু তুমিই বেঁচে আছো।':'তোমার স্থান #'+rank+' (১৬ জনের মধ্যে)।';
+ $('play').textContent='আবার খেলো';}
+function circle(x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,7);g.fill();}
+function ring(x,y,r,c,w){g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.arc(x,y,r,0,7);g.stroke();}
+function draw(){
+ g.fillStyle='#12495c';g.fillRect(0,0,W,H);
+ g.save();g.translate(W/2,H/2);g.scale(S,S);g.translate(-me.x,-me.y);
+ circle(MID,MID,1000,'#d9c27e');circle(MID,MID,965,'#4f8f45');
+ for(const it of loot){g.fillStyle=it.type==='med'?'#fff':'#ffc43d';g.fillRect(it.x-10,it.y-10,20,20);g.fillStyle=it.type==='med'?'#e0342b':'#08202a';
+  if(it.type==='med'){g.fillRect(it.x-2,it.y-7,4,14);g.fillRect(it.x-7,it.y-2,14,4);}else{g.font='700 12px system-ui';g.textAlign='center';g.fillText(GUNS[it.type].n,it.x,it.y-15);}}
+ for(const u of units){if(u.dead)continue;g.strokeStyle='#222';g.lineWidth=6;g.beginPath();g.moveTo(u.x,u.y);g.lineTo(u.x+Math.cos(u.ang)*26,u.y+Math.sin(u.ang)*26);g.stroke();
+  circle(u.x,u.y,14,u.bot?'#ff5d52':'#39b6ff');ring(u.x,u.y,14,'#08202a',2);
+  if(u.bot){g.fillStyle='#0009';g.fillRect(u.x-16,u.y-25,32,5);g.fillStyle='#ff5d52';g.fillRect(u.x-16,u.y-25,32*Math.max(0,u.hp)/100,5);}}
+ for(const b of bullets)circle(b.x,b.y,3,'#fff6b0');
+ for(const t of trees){circle(t.x+4,t.y+6,t.r,'#0003');circle(t.x,t.y,t.r,'#24603a');circle(t.x-t.r*.25,t.y-t.r*.25,t.r*.55,'#317a46');}
+ g.fillStyle='rgba(120,40,200,.3)';g.beginPath();g.rect(me.x-3000,me.y-3000,6000,6000);g.arc(zone.x,zone.y,zone.r,0,7,true);g.fill('evenodd');
+ ring(zone.x,zone.y,zone.r,'#fff',4);g.restore();
+ const m=Math.min(110,W*.28),k=m/2000,mx=W-m-12,my=10;
+ circle(mx+m/2,my+m/2,m/2,'#4f8f45cc');ring(mx+zone.x*k,my+zone.y*k,zone.r*k,'#fff',1.5);circle(mx+me.x*k,my+me.y*k,3.5,'#39b6ff');
+ for(const j of[move,aim])if(j){ring(j.sx,j.sy,45,'#fff8',3);const dx=j.x-j.sx,dy=j.y-j.sy,f=Math.min(1,45/(Math.hypot(dx,dy)||1));circle(j.sx+dx*f,j.sy+dy*f,20,'#fff8');}
+ $('hp').style.width=Math.max(0,me.hp)+'%';
+ $('info').textContent='বেঁচে: '+units.filter(u=>!u.dead).length+'  •  '+GUNS[me.gun].n+'  •  '+(zone.phase==='shrink'?'Zone ছোট হচ্ছে!':zone.r>80?'Zone: '+Math.ceil(Math.max(0,zone.t))+'s':'শেষ zone');
+ $('heal').textContent='✚ Medkit ('+me.med+')';
+}
+function loop(t){const dt=Math.min(.033,(t-last)/1000||0);last=t;if(state==='play')update(dt);draw();requestAnimationFrame(loop);}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();cv.setPointerCapture(e.pointerId);const p={id:e.pointerId,sx:e.offsetX,sy:e.offsetY,x:e.offsetX,y:e.offsetY};
+ if(e.pointerType==='mouse'){mouse={x:p.x,y:p.y,down:true};}else if(p.x<W/2){if(!move)move=p;}else if(!aim)aim=p;});
+cv.addEventListener('pointermove',e=>{if(e.pointerType==='mouse'){mouse.x=e.offsetX;mouse.y=e.offsetY;return;}for(const j of[move,aim])if(j&&j.id===e.pointerId){j.x=e.offsetX;j.y=e.offsetY;}});
+const up=e=>{if(e.pointerType==='mouse')mouse.down=false;if(move&&move.id===e.pointerId)move=null;if(aim&&aim.id===e.pointerId)aim=null;};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+addEventListener('keydown',e=>{if(state!=='play')return;keys[e.code]=true;if(e.code==='KeyH')heal();if(e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault();});
+addEventListener('keyup',e=>keys[e.code]=false);addEventListener('blur',()=>{keys={};mouse.down=false;move=aim=null;});
+$('heal').addEventListener('pointerdown',heal);
+$('play').addEventListener('click',()=>{$('play').blur();start();});
+resize();start();state='menu';$('menu').hidden=false;requestAnimationFrame(loop);
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script>
+</body>
+</html>
