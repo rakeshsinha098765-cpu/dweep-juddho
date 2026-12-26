@@ -1,0 +1,12 @@
+{
+  "name": "Dweep Juddho",
+  "short_name": "Dweep Juddho",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#08202a",
+  "theme_color": "#08202a",
+  "icons": [
+    { "src": "icon-192%20(1).png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512%20(1).png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
